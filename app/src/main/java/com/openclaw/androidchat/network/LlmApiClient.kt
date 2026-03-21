@@ -27,6 +27,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -95,7 +96,7 @@ class LlmApiClient(
             }
 
             val payloadRaw = json.encodeToString(JsonObject.serializer(), payload)
-            val body = payloadRaw.toRequestBody(JSON_MEDIA_TYPE)
+            val body = jsonRequestBody(payloadRaw)
 
             val builder = Request.Builder()
                 .url(endpoint)
@@ -390,7 +391,7 @@ class LlmApiClient(
     ): String {
         val payloadRaw = json.encodeToString(JsonObject.serializer(), payload)
         val requestBody = payloadRaw
-            .toRequestBody(JSON_MEDIA_TYPE)
+            .let(::jsonRequestBody)
 
         val builder = Request.Builder()
             .url(endpoint)
@@ -470,7 +471,7 @@ class LlmApiClient(
     ): JsonObject {
         val payloadRaw = json.encodeToString(JsonObject.serializer(), payload)
         val body = payloadRaw
-            .toRequestBody(JSON_MEDIA_TYPE)
+            .let(::jsonRequestBody)
 
         val builder = Request.Builder()
             .url(endpoint)
@@ -685,5 +686,9 @@ class LlmApiClient(
 
     private fun shellEscapeSingleQuotes(value: String): String {
         return value.replace("'", "'\"'\"'")
+    }
+
+    private fun jsonRequestBody(payloadRaw: String): RequestBody {
+        return payloadRaw.toByteArray(Charsets.UTF_8).toRequestBody(JSON_MEDIA_TYPE)
     }
 }

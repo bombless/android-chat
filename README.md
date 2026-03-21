@@ -40,3 +40,14 @@
 
 - 你当前 `openclaw.json` 包含大量真实 API Key，打包 APK 会把这些配置带入安装包。仅建议在个人设备本地调试使用。
 - 如果你在模拟器里访问本机服务（如 `127.0.0.1` 上的 Ollama），通常应改成 `10.0.2.2`。
+
+## 本地监听 Content-Type（真机）
+
+1. 启动本地监听服务：
+   - `python3 tools/local_probe_server.py --host 0.0.0.0 --port 18080`
+2. 重装 app 后，在模型列表选择：
+   - `openaix-local-probe/probe-model`
+3. 点击右上角“测试”或直接发送消息。
+4. 终端会打印完整请求头与请求体，可直接确认：
+   - `Content-Type`
+   - 请求路径（应为 `/v1/chat/completions`）
