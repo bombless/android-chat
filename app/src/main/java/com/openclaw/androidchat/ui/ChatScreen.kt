@@ -139,67 +139,139 @@ private fun ModelSelector(
 ) {
     var expanded by remember { mutableStateOf(false) }
     val selected = options.firstOrNull { it.key == selectedKey }
+    val selectedText = selected?.displayName ?: "选择模型"
+    var forceFullWidth by remember(selectedText) { mutableStateOf(false) }
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(modifier = Modifier.weight(1f)) {
-            Button(
-                onClick = { expanded = true },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = selected?.displayName ?: "选择模型",
-                    maxLines = 1
-                )
-            }
-
-            DropdownMenu(
-                expanded = expanded,
-                onDismissRequest = { expanded = false }
-            ) {
-                options.forEach { option ->
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = option.displayName,
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        },
-                        onClick = {
-                            onSelected(option.key)
-                            expanded = false
+    if (!forceFullWidth) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(modifier = Modifier.weight(1f)) {
+                Button(
+                    onClick = { expanded = true },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = selectedText,
+                        maxLines = 2,
+                        onTextLayout = { result ->
+                            if (result.hasVisualOverflow) {
+                                forceFullWidth = true
+                            }
                         }
                     )
                 }
+
+                DropdownMenu(
+                    expanded = expanded,
+                    onDismissRequest = { expanded = false }
+                ) {
+                    options.forEach { option ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = option.displayName,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            },
+                            onClick = {
+                                onSelected(option.key)
+                                expanded = false
+                            }
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.width(8.dp))
+            SelectorActions(
+                isSending = isSending,
+                onNewChat = onNewChat,
+                onStop = onStop
+            )
+        }
+    } else {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 8.dp)
+        ) {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = { expanded = true },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = selectedText,
+                        maxLines = Int.MAX_VALUE
+                    )
+                }
+
+                DropdownMenu(
+                    expanded = expanded,
+                    onDismissRequest = { expanded = false }
+                ) {
+                    options.forEach { option ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = option.displayName,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            },
+                            onClick = {
+                                onSelected(option.key)
+                                expanded = false
+                            }
+                        )
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SelectorActions(
+                    isSending = isSending,
+                    onNewChat = onNewChat,
+                    onStop = onStop
+                )
             }
         }
+    }
+}
 
-        Spacer(modifier = Modifier.width(8.dp))
-
-        TextButton(
-            onClick = onNewChat,
-            enabled = !isSending
-        ) {
-            Icon(
-                imageVector = Icons.Default.Add,
-                contentDescription = null
-            )
-            Spacer(modifier = Modifier.width(4.dp))
-            Text("新聊天")
-        }
-
+@Composable
+private fun SelectorActions(
+    isSending: Boolean,
+    onNewChat: () -> Unit,
+    onStop: () -> Unit
+) {
+    TextButton(
+        onClick = onNewChat,
+        enabled = !isSending
+    ) {
+        Icon(
+            imageVector = Icons.Default.Add,
+            contentDescription = null
+        )
         Spacer(modifier = Modifier.width(4.dp))
+        Text("新聊天")
+    }
 
-        TextButton(
-            onClick = onStop,
-            enabled = isSending
-        ) {
-            Text("停止")
-        }
+    Spacer(modifier = Modifier.width(4.dp))
+
+    TextButton(
+        onClick = onStop,
+        enabled = isSending
+    ) {
+        Text("停止")
     }
 }
 
