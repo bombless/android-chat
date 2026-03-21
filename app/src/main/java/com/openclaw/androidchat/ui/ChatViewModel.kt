@@ -90,10 +90,6 @@ class ChatViewModel : ViewModel() {
         }
     }
 
-    fun setStreamEnabled(enabled: Boolean) {
-        _uiState.update { it.copy(streamEnabled = enabled) }
-    }
-
     fun attachImage(context: Context, uri: Uri) {
         viewModelScope.launch {
             _uiState.update { it.copy(status = "正在处理图片…") }
@@ -110,63 +106,6 @@ class ChatViewModel : ViewModel() {
             }.onFailure { throwable ->
                 _uiState.update {
                     it.copy(status = "图片处理失败: ${throwable.message}")
-                }
-            }
-        }
-    }
-
-    fun runInterfaceProbe() {
-        val state = _uiState.value
-        if (state.isSending) return
-
-        val option = currentOption(state)
-        if (option == null) {
-            _uiState.update { it.copy(status = "请先选择一个模型。") }
-            return
-        }
-
-        _uiState.update { it.copy(isSending = true, status = "正在执行接口测试…") }
-        viewModelScope.launch {
-            runCatching {
-                apiClient.probeScriptStyleRequest(option)
-            }.onSuccess { probe ->
-                val summary = buildString {
-                    appendLine("【接口测试结果】")
-                    appendLine("Provider/Model: ${option.key}")
-                    appendLine("Endpoint: ${probe.endpoint}")
-                    appendLine("HTTP: ${probe.statusCode}")
-                    appendLine("Content-Type: ${probe.contentType.ifBlank { "(empty)" }}")
-                    appendLine("Body:")
-                    appendLine(probe.body.ifBlank { "(empty)" })
-                    appendLine()
-                    appendLine("CURL:")
-                    appendLine(probe.curl)
-                }.trim()
-
-                _uiState.update { current ->
-                    current.copy(
-                        isSending = false,
-                        status = "接口测试完成。",
-                        messages = current.messages + ChatMessage(
-                            id = idGen.incrementAndGet(),
-                            role = ChatRole.System,
-                            text = summary,
-                            isError = probe.statusCode >= 400
-                        )
-                    )
-                }
-            }.onFailure { throwable ->
-                _uiState.update { current ->
-                    current.copy(
-                        isSending = false,
-                        status = "接口测试失败。",
-                        messages = current.messages + ChatMessage(
-                            id = idGen.incrementAndGet(),
-                            role = ChatRole.System,
-                            text = "【接口测试失败】${throwable.message}",
-                            isError = true
-                        )
-                    )
                 }
             }
         }
@@ -203,7 +142,6 @@ class ChatViewModel : ViewModel() {
         val text = state.inputText.trim()
         val imageDataUri = state.selectedImageDataUri
         val imageUri = state.selectedImageUri
-        val streamEnabled = state.streamEnabled
 
         if (text.isBlank() && imageDataUri.isNullOrBlank()) {
             _uiState.update { it.copy(status = "请输入内容或选择图片。") }
@@ -243,58 +181,10 @@ class ChatViewModel : ViewModel() {
         }
 
         val sendJob = viewModelScope.launch {
-            var streamedText = ""
-
             runCatching {
-                val reply = if (streamEnabled) {
-                    try {
-                        apiClient.streamMessage(
-                            option = option,
-                            history = requestHistory,
-                            onDelta = { delta ->
-                                streamedText += delta
-                                _uiState.update { current ->
-                                    current.copy(messages = replaceMessage(current.messages, assistantId) {
-                                        it.copy(text = streamedText)
-                                    })
-                                }
-                            }
-                        )
-                    } catch (throwable: Throwable) {
-                        val msg = throwable.message.orEmpty()
-                        if (msg.contains("Unsupported content type", ignoreCase = true)) {
-                            _uiState.update {
-                                it.copy(status = "当前接口不支持流式，已自动切换非流式重试…")
-                            }
-                            streamedText = ""
-                            apiClient.sendMessage(option, requestHistory)
-                        } else {
-                            throw throwable
-                        }
-                    }
-                } else {
-                    apiClient.sendMessage(option, requestHistory)
-                }
-
-                if (!streamEnabled) {
-                    streamedText = reply
-                    _uiState.update { current ->
-                        current.copy(messages = replaceMessage(current.messages, assistantId) {
-                            it.copy(text = reply)
-                        })
-                    }
-                } else if (streamedText.isBlank()) {
-                    streamedText = reply
-                    _uiState.update { current ->
-                        current.copy(messages = replaceMessage(current.messages, assistantId) {
-                            it.copy(text = reply)
-                        })
-                    }
-                }
-
-                reply
+                apiClient.sendMessage(option, requestHistory)
             }.onSuccess { reply ->
-                val finalText = streamedText.ifBlank { reply }.ifBlank { "模型返回了空响应。" }
+                val finalText = reply.ifBlank { "模型返回了空响应。" }
                 _uiState.update { current ->
                     current.copy(
                         isSending = false,
@@ -306,28 +196,22 @@ class ChatViewModel : ViewModel() {
                 }
             }.onFailure { throwable ->
                 if (throwable is CancellationException) {
-                    val finalText = streamedText.ifBlank { "已停止生成。" }
                     _uiState.update { current ->
                         current.copy(
                             isSending = false,
                             status = "已停止生成。",
                             messages = replaceMessage(current.messages, assistantId) {
-                                it.copy(text = finalText)
+                                it.copy(text = "已停止生成。")
                             }
                         )
                     }
                 } else {
-                    val errorText = if (streamedText.isNotBlank()) {
-                        "$streamedText\n\n[错误] ${throwable.message}"
-                    } else {
-                        "请求失败: ${throwable.message}"
-                    }
                     _uiState.update { current ->
                         current.copy(
                             isSending = false,
                             status = "请求失败，请检查模型配置、网络和 API Key。",
                             messages = replaceMessage(current.messages, assistantId) {
-                                it.copy(text = errorText, isError = true)
+                                it.copy(text = "请求失败: ${throwable.message}", isError = true)
                             }
                         )
                     }

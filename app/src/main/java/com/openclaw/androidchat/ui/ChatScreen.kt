@@ -36,7 +36,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -86,14 +85,7 @@ fun ChatScreen(viewModel: ChatViewModel = viewModel()) {
                 selectedKey = state.selectedModelKey,
                 isSending = state.isSending,
                 onSelected = viewModel::selectModel,
-                onNewChat = viewModel::startNewChat
-            )
-
-            ChatActionsRow(
-                streamEnabled = state.streamEnabled,
-                isSending = state.isSending,
-                onStreamChange = viewModel::setStreamEnabled,
-                onProbe = viewModel::runInterfaceProbe,
+                onNewChat = viewModel::startNewChat,
                 onStop = viewModel::stopGenerating
             )
 
@@ -142,7 +134,8 @@ private fun ModelSelector(
     selectedKey: String?,
     isSending: Boolean,
     onSelected: (String) -> Unit,
-    onNewChat: () -> Unit
+    onNewChat: () -> Unit,
+    onStop: () -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
     val selected = options.firstOrNull { it.key == selectedKey }
@@ -198,45 +191,14 @@ private fun ModelSelector(
             Spacer(modifier = Modifier.width(4.dp))
             Text("新聊天")
         }
-    }
-}
 
-@Composable
-private fun ChatActionsRow(
-    streamEnabled: Boolean,
-    isSending: Boolean,
-    onStreamChange: (Boolean) -> Unit,
-    onProbe: () -> Unit,
-    onStop: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = "S",
-            style = MaterialTheme.typography.labelSmall
-        )
-        Spacer(modifier = Modifier.width(6.dp))
-        Switch(
-            checked = streamEnabled,
-            onCheckedChange = onStreamChange,
-            enabled = !isSending
-        )
-        Spacer(modifier = Modifier.width(8.dp))
+        Spacer(modifier = Modifier.width(4.dp))
+
         TextButton(
-            onClick = onProbe,
-            enabled = !isSending
+            onClick = onStop,
+            enabled = isSending
         ) {
-            Text("测试")
-        }
-        Spacer(modifier = Modifier.weight(1f))
-        if (isSending) {
-            TextButton(onClick = onStop) {
-                Text("停止")
-            }
+            Text("停止")
         }
     }
 }
