@@ -36,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -76,8 +77,31 @@ fun ChatScreen(viewModel: ChatViewModel = viewModel()) {
     Scaffold(
         topBar = {
             TopAppBar(
+                navigationIcon = {
+                    Row(
+                        modifier = Modifier.padding(start = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "S",
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Switch(
+                            checked = state.streamEnabled,
+                            onCheckedChange = viewModel::setStreamEnabled,
+                            enabled = !state.isSending
+                        )
+                    }
+                },
                 title = { Text("OpenClaw Chat") },
                 actions = {
+                    TextButton(
+                        onClick = viewModel::runInterfaceProbe,
+                        enabled = !state.isSending
+                    ) {
+                        Text("测试")
+                    }
                     if (state.isSending) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             CircularProgressIndicator(

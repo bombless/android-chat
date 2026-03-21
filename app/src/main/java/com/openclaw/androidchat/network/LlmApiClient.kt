@@ -1,5 +1,6 @@
 package com.openclaw.androidchat.network
 
+import android.util.Log
 import com.openclaw.androidchat.data.ChatMessage
 import com.openclaw.androidchat.data.ChatRole
 import com.openclaw.androidchat.data.ModelOption
@@ -25,9 +26,18 @@ import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+
+data class HttpProbeResult(
+    val endpoint: String,
+    val statusCode: Int,
+    val contentType: String,
+    val body: String,
+    val curl: String
+)
 
 class LlmApiClient(
     private val json: Json = Json { ignoreUnknownKeys = true },
@@ -37,6 +47,11 @@ class LlmApiClient(
         .writeTimeout(180, TimeUnit.SECONDS)
         .build()
 ) {
+    private companion object {
+        const val TAG = "OpenClawHttp"
+        const val MAX_LOG_BODY = 6000
+    }
+
     suspend fun sendMessage(option: ModelOption, history: List<ChatMessage>): String = withContext(Dispatchers.IO) {
         when (option.provider.api.lowercase()) {
             "openai-completions", "ollama" -> sendOpenAiCompletions(option, history)
@@ -58,6 +73,52 @@ class LlmApiClient(
             else -> sendMessage(option, history)
         }
     }
+
+    suspend fun probeScriptStyleRequest(option: ModelOption, question: String = "你好，返回ok"): HttpProbeResult =
+        withContext(Dispatchers.IO) {
+            val endpoint = endpointOf(option.provider.baseUrl, "chat/completions")
+            val payload = buildJsonObject {
+                put("model", option.model.id)
+                put(
+                    "messages",
+                    buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("role", "user")
+                                put("content", question)
+                            }
+                        )
+                    }
+                )
+                put("stream", false)
+            }
+
+            val payloadRaw = json.encodeToString(JsonObject.serializer(), payload)
+            val body = payloadRaw.toRequestBody("application/json; charset=utf-8".toMediaType())
+
+            val builder = Request.Builder()
+                .url(endpoint)
+                .post(body)
+                .header("Content-Type", "application/json")
+
+            option.provider.headers.forEach { (key, value) ->
+                builder.header(key, value)
+            }
+            applyAuthHeaders(builder, option.provider, option.provider.api)
+            val request = builder.build()
+            val curl = buildCurlCommand(request, payloadRaw)
+
+            client.newCall(request).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                return@withContext HttpProbeResult(
+                    endpoint = endpoint,
+                    statusCode = response.code,
+                    contentType = response.header("Content-Type").orEmpty(),
+                    body = raw.take(MAX_LOG_BODY),
+                    curl = curl
+                )
+            }
+        }
 
     private fun sendOpenAiCompletions(option: ModelOption, history: List<ChatMessage>): String {
         val payload = buildOpenAiCompletionsPayload(option, history, stream = false)
@@ -326,7 +387,8 @@ class LlmApiClient(
         finalExtractor: (JsonObject) -> String,
         onDelta: (String) -> Unit
     ): String {
-        val requestBody = json.encodeToString(JsonObject.serializer(), payload)
+        val payloadRaw = json.encodeToString(JsonObject.serializer(), payload)
+        val requestBody = payloadRaw
             .toRequestBody("application/json; charset=utf-8".toMediaType())
 
         val builder = Request.Builder()
@@ -336,7 +398,10 @@ class LlmApiClient(
 
         provider.headers.forEach { (key, value) -> builder.header(key, value) }
         applyAuthHeaders(builder, provider, apiType)
-        val call = client.newCall(builder.build())
+        val request = builder.build()
+        logRequest(request, payloadRaw)
+
+        val call = client.newCall(request)
         val parentJob = currentCoroutineContext()[Job]
         val cancelHandle = parentJob?.invokeOnCompletion {
             if (parentJob.isCancelled) call.cancel()
@@ -345,20 +410,24 @@ class LlmApiClient(
         try {
             call.execute().use { response ->
                 val body = response.body ?: throw IllegalStateException("响应体为空")
+                logResponseMeta(response)
                 if (!response.isSuccessful) {
                     val raw = body.string()
+                    logResponseBody(raw)
                     throw IllegalStateException("HTTP ${response.code}: ${raw.take(500)}")
                 }
 
                 val contentType = body.contentType()?.toString().orEmpty()
                 if (!contentType.contains("text/event-stream", ignoreCase = true)) {
                     val raw = body.string()
+                    logResponseBody(raw)
                     val parsed = parseJsonObject(raw)
                     return finalExtractor(parsed).ifBlank { "模型返回了空响应。" }
                 }
 
                 val source = body.source()
                 val collected = StringBuilder()
+                Log.d(TAG, "SSE stream connected.")
 
                 while (true) {
                     if (!currentCoroutineContext().isActive) {
@@ -382,6 +451,7 @@ class LlmApiClient(
                 return collected.toString().ifBlank { "模型返回了空响应。" }
             }
         } catch (io: IOException) {
+            Log.e(TAG, "Network IO error: ${io.message}", io)
             if (parentJob?.isCancelled == true) {
                 throw CancellationException("流式请求已取消", io)
             }
@@ -397,7 +467,8 @@ class LlmApiClient(
         provider: ProviderConfig,
         apiType: String
     ): JsonObject {
-        val body = json.encodeToString(JsonObject.serializer(), payload)
+        val payloadRaw = json.encodeToString(JsonObject.serializer(), payload)
+        val body = payloadRaw
             .toRequestBody("application/json; charset=utf-8".toMediaType())
 
         val builder = Request.Builder()
@@ -409,9 +480,13 @@ class LlmApiClient(
             builder.header(key, value)
         }
         applyAuthHeaders(builder, provider, apiType)
+        val request = builder.build()
+        logRequest(request, payloadRaw)
 
-        client.newCall(builder.build()).execute().use { response ->
+        client.newCall(request).execute().use { response ->
+            logResponseMeta(response)
             val raw = response.body?.string().orEmpty()
+            logResponseBody(raw)
             if (!response.isSuccessful) {
                 throw IllegalStateException("HTTP ${response.code}: ${raw.take(500)}")
             }
@@ -554,5 +629,59 @@ class LlmApiClient(
         } else {
             "$trimmedBase/$trimmedSuffix"
         }
+    }
+
+    private fun logRequest(request: Request, payloadRaw: String) {
+        val headerLines = request.headers.names()
+            .sorted()
+            .joinToString(separator = "\n") { name ->
+                val value = request.header(name).orEmpty()
+                "$name: ${maskHeader(name, value)}"
+            }
+        val curl = buildCurlCommand(request, payloadRaw)
+
+        Log.d(
+            TAG,
+            "HTTP REQUEST\n${request.method} ${request.url}\nHeaders:\n$headerLines\nBody:\n${payloadRaw.take(MAX_LOG_BODY)}\nCURL EQUIVALENT:\n$curl"
+        )
+    }
+
+    private fun logResponseMeta(response: Response) {
+        val contentType = response.header("Content-Type").orEmpty()
+        Log.d(TAG, "HTTP RESPONSE ${response.code} ${response.message} Content-Type=$contentType")
+    }
+
+    private fun logResponseBody(raw: String) {
+        Log.d(TAG, "HTTP RESPONSE BODY:\n${raw.take(MAX_LOG_BODY)}")
+    }
+
+    private fun maskHeader(name: String, value: String): String {
+        val sensitive = name.equals("authorization", ignoreCase = true) ||
+            name.equals("x-api-key", ignoreCase = true) ||
+            name.equals("api-key", ignoreCase = true)
+        if (!sensitive) return value
+        if (value.length <= 10) return "***"
+        return value.take(4) + "***" + value.takeLast(4)
+    }
+
+    private fun buildCurlCommand(request: Request, payloadRaw: String): String {
+        val parts = mutableListOf<String>()
+        parts += "curl -X ${request.method} '${shellEscapeSingleQuotes(request.url.toString())}'"
+
+        request.headers.names().sorted().forEach { name ->
+            val value = request.header(name).orEmpty()
+            val masked = maskHeader(name, value)
+            parts += "-H '${shellEscapeSingleQuotes("$name: $masked")}'"
+        }
+
+        if (payloadRaw.isNotBlank()) {
+            parts += "--data-raw '${shellEscapeSingleQuotes(payloadRaw.take(MAX_LOG_BODY))}'"
+        }
+
+        return parts.joinToString(separator = " \\\n")
+    }
+
+    private fun shellEscapeSingleQuotes(value: String): String {
+        return value.replace("'", "'\"'\"'")
     }
 }
