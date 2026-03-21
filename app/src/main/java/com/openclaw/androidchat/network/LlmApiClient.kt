@@ -50,6 +50,7 @@ class LlmApiClient(
     private companion object {
         const val TAG = "OpenClawHttp"
         const val MAX_LOG_BODY = 6000
+        val JSON_MEDIA_TYPE = "application/json".toMediaType()
     }
 
     suspend fun sendMessage(option: ModelOption, history: List<ChatMessage>): String = withContext(Dispatchers.IO) {
@@ -94,7 +95,7 @@ class LlmApiClient(
             }
 
             val payloadRaw = json.encodeToString(JsonObject.serializer(), payload)
-            val body = payloadRaw.toRequestBody("application/json; charset=utf-8".toMediaType())
+            val body = payloadRaw.toRequestBody(JSON_MEDIA_TYPE)
 
             val builder = Request.Builder()
                 .url(endpoint)
@@ -389,7 +390,7 @@ class LlmApiClient(
     ): String {
         val payloadRaw = json.encodeToString(JsonObject.serializer(), payload)
         val requestBody = payloadRaw
-            .toRequestBody("application/json; charset=utf-8".toMediaType())
+            .toRequestBody(JSON_MEDIA_TYPE)
 
         val builder = Request.Builder()
             .url(endpoint)
@@ -469,7 +470,7 @@ class LlmApiClient(
     ): JsonObject {
         val payloadRaw = json.encodeToString(JsonObject.serializer(), payload)
         val body = payloadRaw
-            .toRequestBody("application/json; charset=utf-8".toMediaType())
+            .toRequestBody(JSON_MEDIA_TYPE)
 
         val builder = Request.Builder()
             .url(endpoint)
@@ -632,6 +633,7 @@ class LlmApiClient(
     }
 
     private fun logRequest(request: Request, payloadRaw: String) {
+        val bodyContentType = request.body?.contentType()?.toString().orEmpty()
         val headerLines = request.headers.names()
             .sorted()
             .joinToString(separator = "\n") { name ->
@@ -642,7 +644,7 @@ class LlmApiClient(
 
         Log.d(
             TAG,
-            "HTTP REQUEST\n${request.method} ${request.url}\nHeaders:\n$headerLines\nBody:\n${payloadRaw.take(MAX_LOG_BODY)}\nCURL EQUIVALENT:\n$curl"
+            "HTTP REQUEST\n${request.method} ${request.url}\nBody-Content-Type: $bodyContentType\nHeaders:\n$headerLines\nBody:\n${payloadRaw.take(MAX_LOG_BODY)}\nCURL EQUIVALENT:\n$curl"
         )
     }
 
