@@ -4,7 +4,9 @@
 
 - 多模型切换（从 `models.providers` 自动加载）
 - 多轮对话（自动携带历史消息）
+- 流式输出（SSE，回复会逐字更新）
 - 图片输入（选图后转 base64 上传）
+- 生成中可手动停止
 - 多种协议适配：
   - `openai-completions`
   - `openai-responses`

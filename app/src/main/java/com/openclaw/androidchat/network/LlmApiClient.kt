@@ -4,7 +4,11 @@ import com.openclaw.androidchat.data.ChatMessage
 import com.openclaw.androidchat.data.ChatRole
 import com.openclaw.androidchat.data.ModelOption
 import com.openclaw.androidchat.data.ProviderConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -22,6 +26,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 class LlmApiClient(
@@ -33,8 +38,7 @@ class LlmApiClient(
         .build()
 ) {
     suspend fun sendMessage(option: ModelOption, history: List<ChatMessage>): String = withContext(Dispatchers.IO) {
-        val apiType = option.provider.api.lowercase()
-        when (apiType) {
+        when (option.provider.api.lowercase()) {
             "openai-completions", "ollama" -> sendOpenAiCompletions(option, history)
             "openai-responses" -> sendOpenAiResponses(option, history)
             "anthropic-messages" -> sendAnthropicMessages(option, history)
@@ -42,31 +46,125 @@ class LlmApiClient(
         }
     }
 
-    private fun sendOpenAiCompletions(option: ModelOption, history: List<ChatMessage>): String {
-        val payload = buildJsonObject {
-            put("model", option.model.id)
-            put("messages", buildOpenAiMessages(history, option.supportsImage, responsesApi = false))
-            option.model.maxTokens?.let { put("max_tokens", it.coerceAtMost(8192)) }
+    suspend fun streamMessage(
+        option: ModelOption,
+        history: List<ChatMessage>,
+        onDelta: (String) -> Unit
+    ): String = withContext(Dispatchers.IO) {
+        when (option.provider.api.lowercase()) {
+            "openai-completions", "ollama" -> streamOpenAiCompletions(option, history, onDelta)
+            "openai-responses" -> streamOpenAiResponses(option, history, onDelta)
+            "anthropic-messages" -> streamAnthropicMessages(option, history, onDelta)
+            else -> sendMessage(option, history)
         }
+    }
 
+    private fun sendOpenAiCompletions(option: ModelOption, history: List<ChatMessage>): String {
+        val payload = buildOpenAiCompletionsPayload(option, history, stream = false)
         val endpoint = endpointOf(option.provider.baseUrl, "chat/completions")
-        val response = postJson(endpoint, payload, option.provider, apiType = option.provider.api)
+        val response = postJson(endpoint, payload, option.provider, option.provider.api)
         return extractOpenAiCompletionText(response)
     }
 
-    private fun sendOpenAiResponses(option: ModelOption, history: List<ChatMessage>): String {
-        val payload = buildJsonObject {
-            put("model", option.model.id)
-            put("input", buildOpenAiMessages(history, option.supportsImage, responsesApi = true))
-            option.model.maxTokens?.let { put("max_output_tokens", it.coerceAtMost(8192)) }
-        }
+    private suspend fun streamOpenAiCompletions(
+        option: ModelOption,
+        history: List<ChatMessage>,
+        onDelta: (String) -> Unit
+    ): String {
+        val payload = buildOpenAiCompletionsPayload(option, history, stream = true)
+        val endpoint = endpointOf(option.provider.baseUrl, "chat/completions")
+        return streamSse(
+            endpoint = endpoint,
+            payload = payload,
+            provider = option.provider,
+            apiType = option.provider.api,
+            deltaExtractor = ::extractOpenAiCompletionDelta,
+            finalExtractor = ::extractOpenAiCompletionText,
+            onDelta = onDelta
+        )
+    }
 
+    private fun sendOpenAiResponses(option: ModelOption, history: List<ChatMessage>): String {
+        val payload = buildOpenAiResponsesPayload(option, history, stream = false)
         val endpoint = endpointOf(option.provider.baseUrl, "responses")
-        val response = postJson(endpoint, payload, option.provider, apiType = option.provider.api)
+        val response = postJson(endpoint, payload, option.provider, option.provider.api)
         return extractOpenAiResponsesText(response)
     }
 
+    private suspend fun streamOpenAiResponses(
+        option: ModelOption,
+        history: List<ChatMessage>,
+        onDelta: (String) -> Unit
+    ): String {
+        val payload = buildOpenAiResponsesPayload(option, history, stream = true)
+        val endpoint = endpointOf(option.provider.baseUrl, "responses")
+        return streamSse(
+            endpoint = endpoint,
+            payload = payload,
+            provider = option.provider,
+            apiType = option.provider.api,
+            deltaExtractor = ::extractOpenAiResponsesDelta,
+            finalExtractor = ::extractOpenAiResponsesText,
+            onDelta = onDelta
+        )
+    }
+
     private fun sendAnthropicMessages(option: ModelOption, history: List<ChatMessage>): String {
+        val payload = buildAnthropicPayload(option, history, stream = false)
+        val endpoint = endpointOf(option.provider.baseUrl, "v1/messages")
+        val response = postJson(endpoint, payload, option.provider, option.provider.api)
+        return extractAnthropicText(response)
+    }
+
+    private suspend fun streamAnthropicMessages(
+        option: ModelOption,
+        history: List<ChatMessage>,
+        onDelta: (String) -> Unit
+    ): String {
+        val payload = buildAnthropicPayload(option, history, stream = true)
+        val endpoint = endpointOf(option.provider.baseUrl, "v1/messages")
+        return streamSse(
+            endpoint = endpoint,
+            payload = payload,
+            provider = option.provider,
+            apiType = option.provider.api,
+            deltaExtractor = ::extractAnthropicDelta,
+            finalExtractor = ::extractAnthropicText,
+            onDelta = onDelta
+        )
+    }
+
+    private fun buildOpenAiCompletionsPayload(
+        option: ModelOption,
+        history: List<ChatMessage>,
+        stream: Boolean
+    ): JsonObject {
+        return buildJsonObject {
+            put("model", option.model.id)
+            put("messages", buildOpenAiMessages(history, option.supportsImage, responsesApi = false))
+            if (stream) put("stream", true)
+            option.model.maxTokens?.let { put("max_tokens", it.coerceAtMost(8192)) }
+        }
+    }
+
+    private fun buildOpenAiResponsesPayload(
+        option: ModelOption,
+        history: List<ChatMessage>,
+        stream: Boolean
+    ): JsonObject {
+        return buildJsonObject {
+            put("model", option.model.id)
+            put("input", buildOpenAiMessages(history, option.supportsImage, responsesApi = true))
+            if (stream) put("stream", true)
+            option.model.maxTokens?.let { put("max_output_tokens", it.coerceAtMost(8192)) }
+        }
+    }
+
+    private fun buildAnthropicPayload(
+        option: ModelOption,
+        history: List<ChatMessage>,
+        stream: Boolean
+    ): JsonObject {
         val systemText = history.firstOrNull { it.role == ChatRole.System }?.text?.takeIf { it.isNotBlank() }
         val anthropicMessages = buildJsonArray {
             history
@@ -81,16 +179,13 @@ class LlmApiClient(
                 }
         }
 
-        val payload = buildJsonObject {
+        return buildJsonObject {
             put("model", option.model.id)
             put("messages", anthropicMessages)
             put("max_tokens", (option.model.maxTokens ?: 4096).coerceAtMost(8192))
+            if (stream) put("stream", true)
             systemText?.let { put("system", it) }
         }
-
-        val endpoint = endpointOf(option.provider.baseUrl, "v1/messages")
-        val response = postJson(endpoint, payload, option.provider, apiType = option.provider.api)
-        return extractAnthropicText(response)
     }
 
     private fun buildOpenAiMessages(
@@ -222,6 +317,80 @@ class LlmApiClient(
         }
     }
 
+    private suspend fun streamSse(
+        endpoint: String,
+        payload: JsonObject,
+        provider: ProviderConfig,
+        apiType: String,
+        deltaExtractor: (JsonObject) -> String?,
+        finalExtractor: (JsonObject) -> String,
+        onDelta: (String) -> Unit
+    ): String {
+        val requestBody = json.encodeToString(JsonObject.serializer(), payload)
+            .toRequestBody("application/json; charset=utf-8".toMediaType())
+
+        val builder = Request.Builder()
+            .url(endpoint)
+            .post(requestBody)
+            .header("Content-Type", "application/json")
+
+        provider.headers.forEach { (key, value) -> builder.header(key, value) }
+        applyAuthHeaders(builder, provider, apiType)
+        val call = client.newCall(builder.build())
+        val parentJob = currentCoroutineContext()[Job]
+        val cancelHandle = parentJob?.invokeOnCompletion {
+            if (parentJob.isCancelled) call.cancel()
+        }
+
+        try {
+            call.execute().use { response ->
+                val body = response.body ?: throw IllegalStateException("响应体为空")
+                if (!response.isSuccessful) {
+                    val raw = body.string()
+                    throw IllegalStateException("HTTP ${response.code}: ${raw.take(500)}")
+                }
+
+                val contentType = body.contentType()?.toString().orEmpty()
+                if (!contentType.contains("text/event-stream", ignoreCase = true)) {
+                    val raw = body.string()
+                    val parsed = parseJsonObject(raw)
+                    return finalExtractor(parsed).ifBlank { "模型返回了空响应。" }
+                }
+
+                val source = body.source()
+                val collected = StringBuilder()
+
+                while (true) {
+                    if (!currentCoroutineContext().isActive) {
+                        throw CancellationException("流式请求已取消")
+                    }
+
+                    val line = source.readUtf8Line() ?: break
+                    if (line.isBlank() || !line.startsWith("data:")) continue
+
+                    val data = line.removePrefix("data:").trim()
+                    if (data == "[DONE]") break
+
+                    val event = parseJsonObjectOrNull(data) ?: continue
+                    val delta = deltaExtractor(event).orEmpty()
+                    if (delta.isNotEmpty()) {
+                        collected.append(delta)
+                        onDelta(delta)
+                    }
+                }
+
+                return collected.toString().ifBlank { "模型返回了空响应。" }
+            }
+        } catch (io: IOException) {
+            if (parentJob?.isCancelled == true) {
+                throw CancellationException("流式请求已取消", io)
+            }
+            throw io
+        } finally {
+            cancelHandle?.dispose()
+        }
+    }
+
     private fun postJson(
         endpoint: String,
         payload: JsonObject,
@@ -239,31 +408,67 @@ class LlmApiClient(
         provider.headers.forEach { (key, value) ->
             builder.header(key, value)
         }
-
-        val apiKey = provider.apiKey?.trim().orEmpty()
-        if (apiKey.isNotEmpty()) {
-            if (apiType.equals("anthropic-messages", ignoreCase = true)) {
-                builder.header("x-api-key", apiKey)
-                builder.header("anthropic-version", "2023-06-01")
-            } else {
-                when {
-                    provider.authHeader == true -> builder.header("Authorization", "Bearer $apiKey")
-                    provider.auth.equals("api-key", ignoreCase = true) -> builder.header("x-api-key", apiKey)
-                    provider.authHeader == false -> builder.header("x-api-key", apiKey)
-                    else -> builder.header("Authorization", "Bearer $apiKey")
-                }
-            }
-        }
+        applyAuthHeaders(builder, provider, apiType)
 
         client.newCall(builder.build()).execute().use { response ->
             val raw = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 throw IllegalStateException("HTTP ${response.code}: ${raw.take(500)}")
             }
-            val parsed = json.parseToJsonElement(raw)
-            return parsed as? JsonObject
-                ?: throw IllegalStateException("响应不是 JSON 对象")
+            return parseJsonObject(raw)
         }
+    }
+
+    private fun applyAuthHeaders(builder: Request.Builder, provider: ProviderConfig, apiType: String) {
+        val apiKey = provider.apiKey?.trim().orEmpty()
+        if (apiKey.isEmpty()) return
+
+        if (apiType.equals("anthropic-messages", ignoreCase = true)) {
+            builder.header("x-api-key", apiKey)
+            builder.header("anthropic-version", "2023-06-01")
+            return
+        }
+
+        when {
+            provider.authHeader == true -> builder.header("Authorization", "Bearer $apiKey")
+            provider.auth.equals("api-key", ignoreCase = true) -> builder.header("x-api-key", apiKey)
+            provider.authHeader == false -> builder.header("x-api-key", apiKey)
+            else -> builder.header("Authorization", "Bearer $apiKey")
+        }
+    }
+
+    private fun extractOpenAiCompletionDelta(event: JsonObject): String? {
+        val choice = event["choices"]?.jsonArray?.firstOrNull()?.jsonObject ?: return null
+        val content = choice["delta"]?.jsonObject?.get("content") ?: choice["text"]
+
+        return when (content) {
+            is JsonPrimitive -> content.contentOrNull
+            is JsonArray -> content.joinToString(separator = "") { chunk ->
+                when (chunk) {
+                    is JsonPrimitive -> chunk.contentOrNull.orEmpty()
+                    is JsonObject -> chunk["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    else -> ""
+                }
+            }
+            else -> null
+        }
+    }
+
+    private fun extractOpenAiResponsesDelta(event: JsonObject): String? {
+        val type = event["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        if (type.contains("output_text.delta")) {
+            return event["delta"]?.jsonPrimitive?.contentOrNull
+                ?: event["text"]?.jsonPrimitive?.contentOrNull
+        }
+
+        return event["delta"]?.jsonPrimitive?.contentOrNull
+            ?: event["output_text"]?.jsonPrimitive?.contentOrNull
+    }
+
+    private fun extractAnthropicDelta(event: JsonObject): String? {
+        val type = event["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        if (type != "content_block_delta") return null
+        return event["delta"]?.jsonObject?.get("text")?.jsonPrimitive?.contentOrNull
     }
 
     private fun extractOpenAiCompletionText(response: JsonObject): String {
@@ -278,7 +483,11 @@ class LlmApiClient(
         return when (content) {
             is JsonPrimitive -> content.contentOrNull.orEmpty()
             is JsonArray -> content.joinToString("\n") {
-                it.jsonObject["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                when (it) {
+                    is JsonPrimitive -> it.contentOrNull.orEmpty()
+                    is JsonObject -> it["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    else -> ""
+                }
             }.trim()
             else -> ""
         }.ifBlank { "模型返回了空响应。" }
@@ -308,6 +517,16 @@ class LlmApiClient(
             block.jsonObject["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
         }
         return text.ifBlank { "模型返回了空响应。" }
+    }
+
+    private fun parseJsonObject(raw: String): JsonObject {
+        val parsed = json.parseToJsonElement(raw)
+        return parsed as? JsonObject
+            ?: throw IllegalStateException("响应不是 JSON 对象")
+    }
+
+    private fun parseJsonObjectOrNull(raw: String): JsonObject? {
+        return runCatching { parseJsonObject(raw) }.getOrNull()
     }
 
     private fun parseDataUri(dataUri: String): Pair<String, String> {

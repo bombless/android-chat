@@ -11,6 +11,8 @@ import com.openclaw.androidchat.data.ModelOption
 import com.openclaw.androidchat.data.flattenModelOptions
 import com.openclaw.androidchat.network.LlmApiClient
 import com.openclaw.androidchat.util.ImageEncoding
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,6 +24,8 @@ class ChatViewModel : ViewModel() {
     private val configRepository = ConfigRepository()
     private val apiClient = LlmApiClient()
     private val idGen = AtomicLong(System.currentTimeMillis())
+
+    private var activeSendJob: Job? = null
 
     private val _uiState = MutableStateFlow(
         ChatUiState(
@@ -105,6 +109,10 @@ class ChatViewModel : ViewModel() {
         }
     }
 
+    fun stopGenerating() {
+        activeSendJob?.cancel(CancellationException("用户手动停止"))
+    }
+
     fun send() {
         val state = _uiState.value
         if (state.isSending) return
@@ -136,6 +144,14 @@ class ChatViewModel : ViewModel() {
             imageUri = imageUri,
             imageDataUri = imageDataUri
         )
+        val assistantId = idGen.incrementAndGet()
+        val placeholder = ChatMessage(
+            id = assistantId,
+            role = ChatRole.Assistant,
+            text = ""
+        )
+
+        val requestHistory = (state.messages + userMessage).filterNot { it.isError }
 
         _uiState.update {
             it.copy(
@@ -144,41 +160,94 @@ class ChatViewModel : ViewModel() {
                 selectedImageDataUri = null,
                 isSending = true,
                 status = null,
-                messages = it.messages + userMessage
+                messages = it.messages + userMessage + placeholder
             )
         }
 
-        viewModelScope.launch {
-            val history = _uiState.value.messages.filterNot { msg -> msg.isError }
+        val sendJob = viewModelScope.launch {
+            var streamedText = ""
+
             runCatching {
-                apiClient.sendMessage(option, history)
-            }.onSuccess { reply ->
-                val assistant = ChatMessage(
-                    id = idGen.incrementAndGet(),
-                    role = ChatRole.Assistant,
-                    text = reply
+                val reply = apiClient.streamMessage(
+                    option = option,
+                    history = requestHistory,
+                    onDelta = { delta ->
+                        streamedText += delta
+                        _uiState.update { current ->
+                            current.copy(messages = replaceMessage(current.messages, assistantId) {
+                                it.copy(text = streamedText)
+                            })
+                        }
+                    }
                 )
-                _uiState.update {
-                    it.copy(
+
+                if (streamedText.isBlank()) {
+                    streamedText = reply
+                    _uiState.update { current ->
+                        current.copy(messages = replaceMessage(current.messages, assistantId) {
+                            it.copy(text = reply)
+                        })
+                    }
+                }
+
+                reply
+            }.onSuccess { reply ->
+                val finalText = streamedText.ifBlank { reply }.ifBlank { "模型返回了空响应。" }
+                _uiState.update { current ->
+                    current.copy(
                         isSending = false,
-                        messages = it.messages + assistant
+                        status = null,
+                        messages = replaceMessage(current.messages, assistantId) {
+                            it.copy(text = finalText)
+                        }
                     )
                 }
             }.onFailure { throwable ->
-                val err = ChatMessage(
-                    id = idGen.incrementAndGet(),
-                    role = ChatRole.System,
-                    text = "请求失败: ${throwable.message}",
-                    isError = true
-                )
-                _uiState.update {
-                    it.copy(
-                        isSending = false,
-                        messages = it.messages + err,
-                        status = "请求失败，请检查模型配置、网络和 API Key。"
-                    )
+                if (throwable is CancellationException) {
+                    val finalText = streamedText.ifBlank { "已停止生成。" }
+                    _uiState.update { current ->
+                        current.copy(
+                            isSending = false,
+                            status = "已停止生成。",
+                            messages = replaceMessage(current.messages, assistantId) {
+                                it.copy(text = finalText)
+                            }
+                        )
+                    }
+                } else {
+                    val errorText = if (streamedText.isNotBlank()) {
+                        "$streamedText\n\n[错误] ${throwable.message}"
+                    } else {
+                        "请求失败: ${throwable.message}"
+                    }
+                    _uiState.update { current ->
+                        current.copy(
+                            isSending = false,
+                            status = "请求失败，请检查模型配置、网络和 API Key。",
+                            messages = replaceMessage(current.messages, assistantId) {
+                                it.copy(text = errorText, isError = true)
+                            }
+                        )
+                    }
                 }
             }
+        }
+
+        activeSendJob = sendJob
+        sendJob.invokeOnCompletion {
+            if (activeSendJob === sendJob) {
+                activeSendJob = null
+            }
+        }
+    }
+
+    private fun replaceMessage(
+        messages: List<ChatMessage>,
+        targetId: Long,
+        mapper: (ChatMessage) -> ChatMessage
+    ): List<ChatMessage> {
+        return messages.map { message ->
+            if (message.id == targetId) mapper(message) else message
         }
     }
 
