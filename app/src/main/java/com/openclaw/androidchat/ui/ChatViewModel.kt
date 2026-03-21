@@ -21,6 +21,10 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicLong
 
 class ChatViewModel : ViewModel() {
+    private companion object {
+        const val DEFAULT_MODEL_KEY = "openaix/gpt-5.4"
+    }
+
     private val configRepository = ConfigRepository()
     private val apiClient = LlmApiClient()
     private val idGen = AtomicLong(System.currentTimeMillis())
@@ -30,11 +34,7 @@ class ChatViewModel : ViewModel() {
     private val _uiState = MutableStateFlow(
         ChatUiState(
             messages = listOf(
-                ChatMessage(
-                    id = idGen.incrementAndGet(),
-                    role = ChatRole.System,
-                    text = "你好，我已经准备好聊天了。你可以选择模型后直接开始，也可以附带图片提问。"
-                )
+                newWelcomeMessage()
             )
         )
     )
@@ -47,12 +47,14 @@ class ChatViewModel : ViewModel() {
             runCatching {
                 configRepository.loadConfig(context).flattenModelOptions()
             }.onSuccess { options ->
-                val first = options.firstOrNull()
+                val preferred = options.firstOrNull {
+                    it.key.equals(DEFAULT_MODEL_KEY, ignoreCase = true)
+                } ?: options.firstOrNull()
                 _uiState.update {
                     it.copy(
                         initialized = true,
                         modelOptions = options,
-                        selectedModelKey = first?.key,
+                        selectedModelKey = preferred?.key,
                         status = if (options.isEmpty()) "openclaw.json 里没有可用模型。" else "已加载 ${options.size} 个模型。"
                     )
                 }
@@ -172,6 +174,20 @@ class ChatViewModel : ViewModel() {
 
     fun stopGenerating() {
         activeSendJob?.cancel(CancellationException("用户手动停止"))
+    }
+
+    fun startNewChat() {
+        activeSendJob?.cancel(CancellationException("用户新开聊天"))
+        _uiState.update {
+            it.copy(
+                messages = listOf(newWelcomeMessage()),
+                inputText = "",
+                selectedImageUri = null,
+                selectedImageDataUri = null,
+                isSending = false,
+                status = "已开始新聊天。"
+            )
+        }
     }
 
     fun send() {
@@ -339,5 +355,13 @@ class ChatViewModel : ViewModel() {
 
     private fun currentOption(state: ChatUiState): ModelOption? {
         return state.modelOptions.firstOrNull { it.key == state.selectedModelKey }
+    }
+
+    private fun newWelcomeMessage(): ChatMessage {
+        return ChatMessage(
+            id = idGen.incrementAndGet(),
+            role = ChatRole.System,
+            text = "你好，我已经准备好聊天了。你可以选择模型后直接开始，也可以附带图片提问。"
+        )
     }
 }

@@ -21,11 +21,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -39,7 +39,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -75,47 +74,6 @@ fun ChatScreen(viewModel: ChatViewModel = viewModel()) {
     }
 
     Scaffold(
-        topBar = {
-            TopAppBar(
-                navigationIcon = {
-                    Row(
-                        modifier = Modifier.padding(start = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "S",
-                            style = MaterialTheme.typography.labelSmall
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Switch(
-                            checked = state.streamEnabled,
-                            onCheckedChange = viewModel::setStreamEnabled,
-                            enabled = !state.isSending
-                        )
-                    }
-                },
-                title = { Text("OpenClaw Chat") },
-                actions = {
-                    TextButton(
-                        onClick = viewModel::runInterfaceProbe,
-                        enabled = !state.isSending
-                    ) {
-                        Text("测试")
-                    }
-                    if (state.isSending) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp
-                            )
-                            TextButton(onClick = viewModel::stopGenerating) {
-                                Text("停止")
-                            }
-                        }
-                    }
-                }
-            )
-        }
     ) { innerPadding ->
         Column(
             modifier = Modifier
@@ -126,7 +84,17 @@ fun ChatScreen(viewModel: ChatViewModel = viewModel()) {
             ModelSelector(
                 options = state.modelOptions,
                 selectedKey = state.selectedModelKey,
-                onSelected = viewModel::selectModel
+                isSending = state.isSending,
+                onSelected = viewModel::selectModel,
+                onNewChat = viewModel::startNewChat
+            )
+
+            ChatActionsRow(
+                streamEnabled = state.streamEnabled,
+                isSending = state.isSending,
+                onStreamChange = viewModel::setStreamEnabled,
+                onProbe = viewModel::runInterfaceProbe,
+                onStop = viewModel::stopGenerating
             )
 
             if (state.isSending) {
@@ -172,43 +140,102 @@ fun ChatScreen(viewModel: ChatViewModel = viewModel()) {
 private fun ModelSelector(
     options: List<com.openclaw.androidchat.data.ModelOption>,
     selectedKey: String?,
-    onSelected: (String) -> Unit
+    isSending: Boolean,
+    onSelected: (String) -> Unit,
+    onNewChat: () -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
     val selected = options.firstOrNull { it.key == selectedKey }
 
-    Box(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 8.dp)
+            .padding(top = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Button(
-            onClick = { expanded = true },
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text(
-                text = selected?.displayName ?: "选择模型",
-                maxLines = 1
-            )
+        Box(modifier = Modifier.weight(1f)) {
+            Button(
+                onClick = { expanded = true },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = selected?.displayName ?: "选择模型",
+                    maxLines = 1
+                )
+            }
+
+            DropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false }
+            ) {
+                options.forEach { option ->
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = option.displayName,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        },
+                        onClick = {
+                            onSelected(option.key)
+                            expanded = false
+                        }
+                    )
+                }
+            }
         }
 
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false }
+        Spacer(modifier = Modifier.width(8.dp))
+
+        TextButton(
+            onClick = onNewChat,
+            enabled = !isSending
         ) {
-            options.forEach { option ->
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            text = option.displayName,
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    },
-                    onClick = {
-                        onSelected(option.key)
-                        expanded = false
-                    }
-                )
+            Icon(
+                imageVector = Icons.Default.Add,
+                contentDescription = null
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text("新聊天")
+        }
+    }
+}
+
+@Composable
+private fun ChatActionsRow(
+    streamEnabled: Boolean,
+    isSending: Boolean,
+    onStreamChange: (Boolean) -> Unit,
+    onProbe: () -> Unit,
+    onStop: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "S",
+            style = MaterialTheme.typography.labelSmall
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Switch(
+            checked = streamEnabled,
+            onCheckedChange = onStreamChange,
+            enabled = !isSending
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        TextButton(
+            onClick = onProbe,
+            enabled = !isSending
+        ) {
+            Text("测试")
+        }
+        Spacer(modifier = Modifier.weight(1f))
+        if (isSending) {
+            TextButton(onClick = onStop) {
+                Text("停止")
             }
         }
     }
