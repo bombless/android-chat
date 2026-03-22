@@ -8,3 +8,7 @@
 .externalNativeBuild
 .cxx
 app/build
+
+# Local model config (contains secrets) - keep out of git
+openclaw.json
+app/src/main/assets/openclaw.json
