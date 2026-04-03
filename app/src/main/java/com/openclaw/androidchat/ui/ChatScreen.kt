@@ -18,12 +18,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -44,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,15 +58,24 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.openclaw.androidchat.data.ChatMessage
 import com.openclaw.androidchat.data.ChatRole
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(viewModel: ChatViewModel = viewModel()) {
     val context = LocalContext.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val listState = rememberLazyListState()
 
     LaunchedEffect(Unit) {
         viewModel.initialize(context)
+    }
+
+    LaunchedEffect(state.messages.size, state.messages.lastOrNull()?.text) {
+        val targetIndex = state.messages.lastIndex
+        if (targetIndex >= 0) {
+            listState.scrollToItem(targetIndex)
+        }
     }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
@@ -107,6 +119,7 @@ fun ChatScreen(viewModel: ChatViewModel = viewModel()) {
 
             MessageList(
                 messages = state.messages,
+                listState = listState,
                 modifier = Modifier
                     .weight(1f)
                     .padding(top = 8.dp)
@@ -278,9 +291,11 @@ private fun SelectorActions(
 @Composable
 private fun MessageList(
     messages: List<ChatMessage>,
+    listState: androidx.compose.foundation.lazy.LazyListState,
     modifier: Modifier = Modifier
 ) {
     LazyColumn(
+        state = listState,
         modifier = modifier.fillMaxWidth(),
         contentPadding = PaddingValues(vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -315,6 +330,10 @@ private fun MessageBubble(message: ChatMessage) {
                 .fillMaxWidth(0.9f)
         ) {
             Column(modifier = Modifier.padding(12.dp)) {
+                if (message.isStreaming) {
+                    StreamingIndicator()
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
                 if (message.imageUri != null) {
                     AsyncImage(
                         model = message.imageUri,
@@ -329,12 +348,39 @@ private fun MessageBubble(message: ChatMessage) {
                 }
                 Text(
                     text = message.text.ifBlank {
-                        if (message.imageUri != null) "[图片]" else ""
-                    },
+                        if (message.isStreaming) "正在等待首个分片…" else if (message.imageUri != null) "[图片]" else ""
+                    } + if (message.isStreaming) " ▍" else "",
                     style = MaterialTheme.typography.bodyMedium
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun StreamingIndicator() {
+    var visible by remember { mutableStateOf(true) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(450)
+            visible = !visible
+        }
+    }
+
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        CircularProgressIndicator(
+            modifier = Modifier.size(14.dp),
+            strokeWidth = 2.dp
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = "正在生成",
+            style = MaterialTheme.typography.labelMedium,
+            modifier = Modifier.graphicsLayer {
+                alpha = if (visible) 1f else 0.45f
+            }
+        )
     }
 }
 

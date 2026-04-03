@@ -14,5 +14,6 @@ data class ChatMessage(
     val text: String,
     val imageUri: Uri? = null,
     val imageDataUri: String? = null,
-    val isError: Boolean = false
+    val isError: Boolean = false,
+    val isStreaming: Boolean = false
 )

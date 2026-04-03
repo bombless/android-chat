@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.text.StringBuilder
 
 class ChatViewModel : ViewModel() {
     private companion object {
@@ -164,7 +165,8 @@ class ChatViewModel : ViewModel() {
         val placeholder = ChatMessage(
             id = assistantId,
             role = ChatRole.Assistant,
-            text = ""
+            text = "正在连接模型…",
+            isStreaming = true
         )
 
         val requestHistory = (state.messages + userMessage).filterNot { it.isError }
@@ -182,7 +184,21 @@ class ChatViewModel : ViewModel() {
 
         val sendJob = viewModelScope.launch {
             runCatching {
-                apiClient.sendMessage(option, requestHistory)
+                val streamedText = StringBuilder()
+                apiClient.streamMessage(option, requestHistory) { delta ->
+                    streamedText.append(delta)
+                    val partial = streamedText.toString()
+                    _uiState.update { current ->
+                        current.copy(
+                            messages = replaceMessage(current.messages, assistantId) {
+                                it.copy(
+                                    text = partial,
+                                    isStreaming = true
+                                )
+                            }
+                        )
+                    }
+                }
             }.onSuccess { reply ->
                 val finalText = reply.ifBlank { "模型返回了空响应。" }
                 _uiState.update { current ->
@@ -190,7 +206,10 @@ class ChatViewModel : ViewModel() {
                         isSending = false,
                         status = null,
                         messages = replaceMessage(current.messages, assistantId) {
-                            it.copy(text = finalText)
+                            it.copy(
+                                text = finalText,
+                                isStreaming = false
+                            )
                         }
                     )
                 }
@@ -201,7 +220,10 @@ class ChatViewModel : ViewModel() {
                             isSending = false,
                             status = "已停止生成。",
                             messages = replaceMessage(current.messages, assistantId) {
-                                it.copy(text = "已停止生成。")
+                                it.copy(
+                                    text = "已停止生成。",
+                                    isStreaming = false
+                                )
                             }
                         )
                     }
@@ -211,7 +233,11 @@ class ChatViewModel : ViewModel() {
                             isSending = false,
                             status = "请求失败，请检查模型配置、网络和 API Key。",
                             messages = replaceMessage(current.messages, assistantId) {
-                                it.copy(text = "请求失败: ${throwable.message}", isError = true)
+                                it.copy(
+                                    text = "请求失败: ${throwable.message}",
+                                    isError = true,
+                                    isStreaming = false
+                                )
                             }
                         )
                     }
